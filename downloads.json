@@ -1,0 +1,16 @@
+{
+  "updated_at": "2026-12-30T23:52:38Z",
+  "total_downloads": 0,
+  "active_downloads": 0,
+  "archived_downloads": 0,
+  "releases": [
+    {
+      "tag": "v3.8.7",
+      "name": "v3.8.7 (Preview)",
+      "prerelease": true,
+      "published_at": "2026-12-30T23:52:37Z",
+      "downloads": 0,
+      "archived": false
+    }
+  ]
+}

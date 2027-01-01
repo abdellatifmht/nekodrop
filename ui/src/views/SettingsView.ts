@@ -2418,9 +2418,10 @@ export class SettingsView {
     const cardName = svc.card || (current?.supported ? current.name : '');
     const found = cardName !== '';
     const manual = svc.manualCard !== '';
-    const anyBlocked = managed.some((c) => c.blocked);
-    const showAllow = managed.length >= 2 || anyBlocked;
-    const allBlocked = !found && anyBlocked;
+    const showAllow = managed.length >= 2 || managed.some((c) => c.blocked);
+    const allBlocked = !found
+      && managed.some((c) => c.blocked && c.present)
+      && managed.every((c) => c.blocked);
 
     const badge = h(
       'span.nd-set-badge.is-round',

@@ -171,6 +171,29 @@ mod tests {
         );
         assert_eq!(blocked_single.len(), 1);
         assert!(super::should_show_allow_list(&blocked_single));
+        assert!(super::all_cards_blocked(false, &blocked_single));
+
+        // Offline blocked card + unblocked present card -> NOT all_blocked when active card is empty.
+        let mixed = super::managed_cards(
+            &single_cards,
+            &json!({"blockedCards": [r"USB\VID_0BDA&PID_C820"]}),
+        );
+        assert!(super::should_show_allow_list(&mixed));
+        assert!(!super::all_cards_blocked(false, &mixed));
+
+        // Only an offline blocked card with an unrecognized NIC present -> NOT all_blocked,
+        // so the manual card picker stays available.
+        let only_unrecognized = json!({
+            "candidates": [
+                {"hw": r"PCI\VEN_10EC&DEV_8126", "name": "Realtek PCIe 5GbE", "recognized": false},
+            ]
+        });
+        let offline_only = super::managed_cards(
+            &only_unrecognized,
+            &json!({"blockedCards": [r"USB\VID_0BDA&PID_C820"]}),
+        );
+        assert!(super::should_show_allow_list(&offline_only));
+        assert!(!super::all_cards_blocked(false, &offline_only));
     }
 }
 
@@ -244,6 +267,10 @@ fn managed_cards(cards: &Value, wifi: &Value) -> Vec<ManagedCard> {
 
 fn should_show_allow_list(cards: &[ManagedCard]) -> bool {
     cards.len() >= 2 || cards.iter().any(|c| c.blocked)
+}
+
+fn all_cards_blocked(found: bool, cards: &[ManagedCard]) -> bool {
+    !found && cards.iter().any(|c| c.blocked && c.present) && cards.iter().all(|c| c.blocked)
 }
 
 #[derive(Clone, Default)]
@@ -600,9 +627,8 @@ impl Ui {
         let found = !card.is_empty();
         let manual = frame["manualCard"].as_str().is_some_and(|s| !s.is_empty());
         let managed = managed_cards(&self.state.cards, frame);
-        let any_blocked = managed.iter().any(|c| c.blocked);
         let show_allow = should_show_allow_list(&managed);
-        let all_blocked = !found && any_blocked;
+        let all_blocked = all_cards_blocked(found, &managed);
         let show = (!found && !all_blocked) || manual;
         let status = if found {
             if manual {
@@ -718,10 +744,13 @@ impl Ui {
                 let switch = pages::toggle(471., cursor + 16., !item.blocked, self.still);
                 let hw = item.hw.clone();
                 let next_blocked = !item.blocked;
-                let switch_ctl = if pending || frame.is_null() {
-                    switch.opacity(0.5)
+                card_body = card_body
+                    .child(panel(31., cursor, 490., 52., 6., BG))
+                    .child(info);
+                if pending || frame.is_null() {
+                    card_body = card_body.child(switch.opacity(0.5));
                 } else {
-                    click(switch, 80350 + idx, cx, move |s, _, cx| {
+                    card_body = card_body.child(click(switch, 80350 + idx, cx, move |s, _, cx| {
                         if next_blocked
                             && s.prefs
                                 .hardware
@@ -736,12 +765,8 @@ impl Ui {
                             cx,
                             json!({"do":"card-block","hw":hw,"blocked":next_blocked}),
                         )
-                    })
-                };
-                card_body = card_body
-                    .child(panel(31., cursor, 490., 52., 6., BG))
-                    .child(info)
-                    .child(switch_ctl);
+                    }));
+                }
                 cursor += 60.;
             }
             if !show && !self.state.card_message.is_empty() {

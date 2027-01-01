@@ -193,7 +193,10 @@ impl Supervisor {
         }
         let selected_card = card.is_some();
         let mut native_only_hold = false;
-        if let Some(c) = card.or_else(|| self.hw.find(None)) {
+        if let Some(c) = card
+            .or_else(|| self.hw.find_stuck_proxy())
+            .or_else(|| self.hw.find(None))
+        {
             let current = self.hw.find(Some(&c.instance_id));
             let native_locked = cfg.power_cycle_required.contains_key(&c.instance_id.to_ascii_uppercase());
             // A timed-out proxy bind may still complete after the native INF

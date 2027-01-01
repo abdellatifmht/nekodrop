@@ -59,6 +59,7 @@ struct Sim {
     last_launch: Option<RadioLaunch>,
     blocked: Vec<String>,
     unplugged: HashSet<String>,
+    stuck_proxy_hw: Option<String>,
     bound_proxy_cards: Vec<String>,
     bound_vendor_cards: Vec<String>,
 }
@@ -214,7 +215,11 @@ impl HardwareBackend for MockHardwareBackend {
             let proxy = m.proxy;
             if let Some(target) = instance {
                 for p in &self.profiles {
-                    let info = self.card_info(p, proxy);
+                    let p_proxy = proxy
+                        || m.stuck_proxy_hw
+                            .as_deref()
+                            .is_some_and(|hw| hw.eq_ignore_ascii_case(&p.hardware_id()));
+                    let info = self.card_info(p, p_proxy);
                     if info.instance_id.eq_ignore_ascii_case(target) {
                         return Some(info);
                     }
@@ -229,7 +234,11 @@ impl HardwareBackend for MockHardwareBackend {
                 if card::matches_blocked_list(&hw, &m.blocked) {
                     continue;
                 }
-                return Some(self.card_info(p, proxy));
+                let p_proxy = proxy
+                    || m.stuck_proxy_hw
+                        .as_deref()
+                        .is_some_and(|stuck| stuck.eq_ignore_ascii_case(&hw));
+                return Some(self.card_info(p, p_proxy));
             }
             return None;
         }
@@ -272,6 +281,14 @@ impl HardwareBackend for MockHardwareBackend {
             problem: if failed { 10 } else { 0 },
             started: !failed,
         })
+    }
+    fn find_stuck_proxy(&self) -> Option<CardInfo> {
+        let m = self.state();
+        let hw = m.stuck_proxy_hw.as_deref()?;
+        self.profiles
+            .iter()
+            .find(|p| p.hardware_id().eq_ignore_ascii_case(hw))
+            .map(|p| self.card_info(p, true))
     }
     fn candidates(&self) -> Vec<CardCandidate> {
         self.record("candidates");
@@ -384,6 +401,12 @@ impl HardwareBackend for MockHardwareBackend {
             return Err("driver bind pending".into());
         }
         m.bound_vendor_cards.push(c.hardware_id.clone());
+        if m.stuck_proxy_hw
+            .as_deref()
+            .is_some_and(|hw| hw.eq_ignore_ascii_case(&c.hardware_id))
+        {
+            m.stuck_proxy_hw = None;
+        }
         m.proxy = false;
         if m.code10 > 0 && !m.bind_succeeds_but_stopped {
             return Err("driver did not start".into());
@@ -4372,7 +4395,50 @@ fn blocked_cards_prevent_takeover_and_fallback() {
     assert_eq!(s2.snapshot()["card"], "");
     assert!(s2.snapshot()["hardwareId"].is_null());
     assert_eq!(s2.snapshot()["radio"], "off");
-    assert_eq!(h2.state().bound_vendor_cards, vec![mt_hw]);
+    assert_eq!(h2.state().bound_vendor_cards, vec![mt_hw.clone()]);
+
+    // 8a. Startup recovery: a blocked card still stranded on our proxy driver
+    //     from a prior crash is handed back to Windows on boot, then Dedicated
+    //     mode resumes on the remaining unblocked USB adapter.
+    let h3 = Arc::new(MockHardwareBackend::with_profiles(vec![
+        mt7925.clone(),
+        usb.clone(),
+    ]));
+    h3.state().stuck_proxy_hw = Some(mt_hw.clone());
+    let s3 = Supervisor::with_backend(
+        ServiceConfig {
+            mode: NetMode::Dedicated,
+            blocked_cards: vec![mt_hw.clone()],
+            ..Default::default()
+        },
+        &RadioPluginHost::default(),
+        h3.clone(),
+    );
+    s3.boot();
+    s3.tick(t);
+    s3.tick(t + sec(1));
+    assert_eq!(h3.state().bound_vendor_cards, vec![mt_hw.clone()]);
+    assert_eq!(h3.state().bound_proxy_cards, vec![usb_hw.clone()]);
+    assert_eq!(s3.snapshot()["hardwareId"], usb_hw);
+
+    // 8b. Give-back / shutdown without boot still returns a stranded blocked card.
+    let h4 = Arc::new(MockHardwareBackend::with_profiles(vec![
+        mt7925.clone(),
+        usb.clone(),
+    ]));
+    h4.state().stuck_proxy_hw = Some(mt_hw.clone());
+    h4.state().blocked = vec![mt_hw.clone()];
+    let s4 = Supervisor::with_backend(
+        ServiceConfig {
+            blocked_cards: vec![mt_hw.clone()],
+            ..Default::default()
+        },
+        &RadioPluginHost::default(),
+        h4.clone(),
+    );
+    s4.shutdown();
+    assert_eq!(h4.state().bound_vendor_cards, vec![mt_hw]);
+    assert!(h4.state().bound_proxy_cards.is_empty());
 }
 
 pub fn selftest() {

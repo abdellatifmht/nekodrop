@@ -106,6 +106,9 @@ pub trait HardwareBackend: Send + Sync {
     fn known(&self) -> KnownNetworks;
     fn persist(&self, c: &ServiceConfig) -> Result<()>;
     fn find(&self, instance: Option<&str>) -> Option<CardInfo>;
+    fn find_stuck_proxy(&self) -> Option<CardInfo> {
+        None
+    }
     fn candidates(&self) -> Vec<CardCandidate>;
     fn manual(&self, hw: &str, model: &str);
     fn blocked(&self, _hw: &[String]) {}
@@ -1000,15 +1003,37 @@ impl Supervisor {
         let cfg = self.lock().config.clone();
         self.hw.blocked(&cfg.blocked_cards);
         self.hw.manual(&cfg.manual_card, &cfg.manual_model);
+        let stuck_blocked = self.hw.find_stuck_proxy().filter(|c| {
+            card::matches_blocked_list(&c.instance_id, &cfg.blocked_cards)
+                || card::matches_blocked_list(&c.hardware_id, &cfg.blocked_cards)
+        });
         let card = self.hw.find(None);
         let mut s = self.lock();
-        if let Some(c) = card {
-            if s.card(&c) { self.save(&s); }
-        }
-        if !s.config.paused_after_quit && s.effective_mode().is_always_on() {
-            s.start(false)
+        if let Some(stuck) = stuck_blocked {
+            s.active_profile = Some(stuck.profile.clone());
+            s.active_instance_id = stuck.instance_id.clone();
+            s.caps = stuck.profile.capabilities.clone();
+            s.card_name = format!("{} {}", stuck.profile.vendor_name, stuck.profile.family_name);
+            s.rt.card = Some(stuck);
+            let resume = card.as_ref().is_some_and(|next| {
+                !s.config.paused_after_quit
+                    && (s.config.mode == NetMode::Dedicated
+                        || (s.config.mode == NetMode::Concurrent
+                            && next.profile.capabilities.supports_concurrent_wifi
+                            && s.config.concurrent_allowed(&next.instance_id)))
+            });
+            s.rt.resume = resume;
+            s.rt.quit_return = resume;
+            s.queue(Work::Return);
         } else {
-            s.stop()
+            if let Some(c) = card {
+                if s.card(&c) { self.save(&s); }
+            }
+            if !s.config.paused_after_quit && s.effective_mode().is_always_on() {
+                s.start(false)
+            } else {
+                s.stop()
+            }
         }
         drop(s);
         self.publish()

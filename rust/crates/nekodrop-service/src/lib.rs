@@ -75,6 +75,9 @@ fn run_give_back() -> ExitCode {
     let cfg = ServiceConfig::load(&default_config_path());
     apply_card_prefs(&cfg);
     let plugins = load_system_radio_plugins(&cfg);
+    #[cfg(windows)]
+    let stuck_id =
+        card::find_proxy_bound_with_plugins(&plugins.all_profiles()).map(|c| c.instance_id);
     let sup = Supervisor::new(cfg, &plugins);
     sup.shutdown();
     if sup.state() == supervisor::RadioState::Error {
@@ -82,7 +85,12 @@ fn run_give_back() -> ExitCode {
         return ExitCode::FAILURE;
     }
     #[cfg(windows)]
-    if let Some(c) = card::find(None) {
+    let restored = stuck_id
+        .as_deref()
+        .and_then(|id| card::find(Some(id)))
+        .or_else(|| card::find(None));
+    #[cfg(windows)]
+    if let Some(c) = restored {
         if let Some(wlan_id) = c.network_interface_id {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             let _ =

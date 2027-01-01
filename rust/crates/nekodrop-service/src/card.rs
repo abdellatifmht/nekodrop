@@ -434,8 +434,16 @@ pub fn find_with_plugins(
     instance_id: Option<&str>,
     plugins: &[AdapterProfile],
 ) -> Option<CardInfo> {
-    platform::find_with_plugins(instance_id, plugins)
+    find_with_plugins_platform(instance_id, plugins)
 }
+
+/// Finds any present supported or manually selected card still bound to nekodrop's
+/// proxy driver, ignoring `blocked_cards`, so give-back and startup recovery can
+/// return a stranded blocked adapter to Windows.
+pub fn find_proxy_bound_with_plugins(plugins: &[AdapterProfile]) -> Option<CardInfo> {
+    find_proxy_bound_with_plugins_platform(plugins)
+}
+
 pub fn find(instance_id: Option<&str>) -> Option<CardInfo> {
     find_platform(instance_id)
 }
@@ -1317,6 +1325,74 @@ mod platform {
         None
     }
 
+    /// Finds any present card still bound to nekodrop's own proxy driver,
+    /// ignoring `blocked_cards`, for give-back and crash recovery.
+    pub fn find_proxy_bound_with_plugins(plugins: &[AdapterProfile]) -> Option<CardInfo> {
+        let manual_sel = manual_selection();
+        for bus in ["PCI", "USB"] {
+            let bus_w = to_wide(bus);
+            let set = unsafe {
+                SetupDiGetClassDevsW(
+                    std::ptr::null(),
+                    bus_w.as_ptr(),
+                    std::ptr::null_mut(),
+                    DIGCF_PRESENT | DIGCF_ALLCLASSES,
+                )
+            };
+            if set == 0 || set == INVALID_HANDLE_VALUE as isize {
+                continue;
+            }
+            let mut idx = 0u32;
+            let mut found: Option<CardInfo> = None;
+            loop {
+                let mut data = SP_DEVINFO_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                    ClassGuid: ZERO_GUID,
+                    DevInst: 0,
+                    Reserved: 0,
+                };
+                if unsafe { SetupDiEnumDeviceInfo(set, idx, &mut data) } == 0 {
+                    break;
+                }
+                idx += 1;
+
+                let id = dev_instance_id(set, &mut data);
+                if is_usb_interface_child(&id) {
+                    continue;
+                }
+                let profile = match_active(&id)
+                    .or_else(|| card_catalog::match_profile(plugins, &id).cloned())
+                    .or_else(|| {
+                        if !manual_sel.hardware_id.is_empty()
+                            && matches_manual_hardware_prefix(&id, &manual_sel.hardware_id)
+                        {
+                            manual_profile(&id, &manual_sel.model)
+                        } else {
+                            None
+                        }
+                    });
+                let Some(profile) = profile else {
+                    continue;
+                };
+                let card = match realtek_usb_wlan_function(set, &profile) {
+                    Some((cid, mut cdata)) => describe(set, &mut cdata, cid, profile),
+                    None => describe(set, &mut data, id, profile),
+                };
+                if bound_to_our_proxy(&card) {
+                    found = Some(card);
+                    break;
+                }
+            }
+            unsafe {
+                SetupDiDestroyDeviceInfoList(set);
+            }
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
     pub fn candidates_with_plugins(plugins: &[AdapterProfile]) -> Vec<CardCandidate> {
         let models = manual_models();
         let mut list = Vec::new();
@@ -1619,6 +1695,19 @@ fn driver_info_platform(instance_id: &str) -> (String, String, Option<Uuid>) {
 }
 
 #[cfg(windows)]
+fn find_with_plugins_platform(
+    instance_id: Option<&str>,
+    plugins: &[AdapterProfile],
+) -> Option<CardInfo> {
+    platform::find_with_plugins(instance_id, plugins)
+}
+
+#[cfg(windows)]
+fn find_proxy_bound_with_plugins_platform(plugins: &[AdapterProfile]) -> Option<CardInfo> {
+    platform::find_proxy_bound_with_plugins(plugins)
+}
+
+#[cfg(windows)]
 fn find_platform(instance_id: Option<&str>) -> Option<CardInfo> {
     platform::find(instance_id)
 }
@@ -1651,6 +1740,19 @@ fn restart_platform(instance_id: &str) -> Result<bool, CardError> {
 #[cfg(not(windows))]
 fn driver_info_platform(_instance_id: &str) -> (String, String, Option<Uuid>) {
     (String::new(), String::new(), None)
+}
+
+#[cfg(not(windows))]
+fn find_with_plugins_platform(
+    _instance_id: Option<&str>,
+    _plugins: &[AdapterProfile],
+) -> Option<CardInfo> {
+    None
+}
+
+#[cfg(not(windows))]
+fn find_proxy_bound_with_plugins_platform(_plugins: &[AdapterProfile]) -> Option<CardInfo> {
+    None
 }
 
 #[cfg(not(windows))]

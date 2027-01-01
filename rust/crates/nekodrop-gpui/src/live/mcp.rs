@@ -251,7 +251,7 @@ impl Access {
             }
             return;
         }
-        let result = match self.route(&req, s, d, trace, busy) {
+        let result = match self.route(&req, s, d, trace, busy, events) {
             Ok(result) => result,
             Err(reason) => json!({"error":reason}),
         };
@@ -282,13 +282,14 @@ impl Access {
         d: &Desktop,
         trace: &TransferTrace,
         busy: bool,
+        events: &tokio::sync::broadcast::Receiver<Value>,
     ) -> Result<Value, &'static str> {
         let action = req["name"].as_str().ok_or("invalid_request")?;
         let args = &req["arguments"];
         let write = s.mcp.write && self.until.is_none_or(|t| Instant::now() < t);
         authorize(action, s.mcp.enabled, write)?;
         if action == "test_events" {
-            return self.read_test_events(args, busy);
+            return self.read_test_events(args, busy, events);
         }
         let settings = d.core.settings().map_err(|_| "settings_unavailable")?;
         match action {

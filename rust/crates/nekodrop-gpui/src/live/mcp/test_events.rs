@@ -4,6 +4,7 @@
 use super::{Access, now};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 const CAPACITY: usize = 512;
@@ -27,6 +28,7 @@ impl Access {
             Some("protocol.started" | "protocol.stopped") => self.test_events = None,
             Some("protocol.event") => {
                 let Some(mut row) = project(&frame["data"]) else { return };
+                let observed = now();
                 // A sample supersedes only earlier progress for this request.
                 // Append with a fresh sequence so even readers that already saw
                 // the previous progress can observe the update. Preserve order
@@ -35,12 +37,14 @@ impl Access {
                     if let Some(i) = journal.rows.iter().rposition(|old| {
                         old["event"] == "incoming" && old["request"] == row["request"]
                     }) {
-                        journal.rows.remove(i);
+                        row["started_ms"] = journal.rows.remove(i).unwrap()["started_ms"].clone();
+                    } else if row["done"] == 0 {
+                        row["started_ms"] = json!(observed);
                     }
                 }
                 journal.tail += 1;
                 row["seq"] = json!(journal.tail);
-                row["unix_ms"] = json!(now());
+                row["unix_ms"] = json!(observed);
                 if journal.rows.len() == CAPACITY {
                     let old = journal.rows.pop_front().unwrap();
                     journal.evicted_through = old["seq"].as_u64().unwrap();
@@ -51,10 +55,18 @@ impl Access {
         }
     }
 
-    pub(super) fn read_test_events(&mut self, args: &Value, busy: bool) -> Result<Value, &'static str> {
+    pub(super) fn read_test_events(
+        &mut self, args: &Value, busy: bool, events: &broadcast::Receiver<Value>,
+    ) -> Result<Value, &'static str> {
         let cursor = args["cursor"].as_str().filter(|s| s.len() <= 57)
             .ok_or("invalid_test_cursor")?;
-        let gap = || json!({"schema":1, "gap":true, "busy":busy, "cursor":null, "more":false, "events":[]});
+        // The MCP call can win select! ahead of an already queued offer or
+        // worker restart. Never tell even a schema-1 reader it is safe to send
+        // until the desktop has processed those frames. Do not consume them here.
+        let caught_up = events.is_empty();
+        let busy = busy || !caught_up;
+        let gap = || json!({"schema":1, "gap":true, "busy":busy, "caught_up":caught_up,
+                            "cursor":null, "more":false, "events":[]});
         let (journal, after) = if cursor.is_empty() {
             // Do not collect until the first reader explicitly marks a start.
             let j = self.test_events.get_or_insert_with(|| Journal {
@@ -75,8 +87,32 @@ impl Access {
         let offset = journal.rows.partition_point(|row| row["seq"].as_u64().unwrap() <= after);
         let rows: Vec<_> = journal.rows.iter().skip(offset).take(PAGE).collect();
         let next = rows.last().map_or(after, |row| row["seq"].as_u64().unwrap());
-        Ok(json!({"schema":1, "gap":false, "busy":busy, "events":rows,
+        Ok(json!({"schema":1, "gap":false, "busy":busy, "caught_up":caught_up, "events":rows,
                   "cursor":format!("{}:{next}", journal.epoch), "more":next < journal.tail}))
+    }
+}
+
+// Older workers sent just a diagnostic. Never let that text override a
+// structured failure, or pass arbitrary worker fields through to MCP.
+fn failure_kind(data: &Value) -> &'static str {
+    match data.get("failure_kind") {
+        Some(value) => match value.as_str() {
+            Some("cancelled") => "cancelled",
+            Some("timeout") => "timeout",
+            Some("busy") => "busy",
+            Some("connection") => "connection",
+            Some("invalid") => "invalid",
+            Some("limit") => "limit",
+            Some("storage") => "storage",
+            _ => "unknown",
+        },
+        None => match data["reason"].as_str() {
+            Some("cancelled") => "cancelled",
+            Some("nothing arrived" | "timed out") => "timeout",
+            Some("connection lost before upload" | "connection closed before upload") => "connection",
+            Some(reason) if reason.contains("request body read timed out") => "timeout",
+            _ => "unknown",
+        },
     }
 }
 
@@ -95,12 +131,15 @@ fn project(data: &Value) -> Option<Value> {
         },
         "incoming" => "incoming",
         "stored" => "stored",
-        "lost" => match data["reason"].as_str() {
-            Some("cancelled") => "cancelled",
-            Some("nothing arrived") => "timeout",
-            Some(reason) if reason.contains("request body read timed out") => "timeout",
-            _ => "lost",
-        },
+        "lost" => {
+            let failure = failure_kind(data);
+            let event = match failure {
+                "cancelled" | "timeout" => failure,
+                _ => "lost",
+            };
+            return Some(json!({"request":request, "event":event, "failure_kind":failure,
+                               "retryable":matches!(failure, "timeout" | "connection" | "busy")}));
+        }
         _ => return None,
     };
     let mut row = json!({"request":request,"event":kind});
@@ -115,6 +154,7 @@ fn project(data: &Value) -> Option<Value> {
             row["total"] = json!(data["total"].as_u64());
         }
         "stored" => {
+            row["payload_kind"] = json!(data["payload_kind"].as_str().filter(|k| matches!(*k, "inline" | "upload")));
             row["bytes"] = json!(data["bytes"].as_u64());
             row["receive_ms"] = json!(data["receive_ms"].as_u64());
             row["ack_sent"] = json!(data["ack_sent"].as_bool());
@@ -129,11 +169,60 @@ mod tests {
     use super::*;
 
     fn read(access: &mut Access, cursor: &Value) -> Value {
-        access.read_test_events(&json!({"cursor":cursor}), false).unwrap()
+        let (_tx, rx) = broadcast::channel(1);
+        access.read_test_events(&json!({"cursor":cursor}), false, &rx).unwrap()
     }
 
     fn emit(access: &mut Access, data: Value) {
         access.record_test_event(&json!({"protocol":"airdrop","event":"protocol.event","data":data}));
+    }
+
+    #[test]
+    fn queued_frames_block_idle_without_stealing_events_from_the_desktop() {
+        let mut a = Access::default();
+        let (tx, mut rx) = broadcast::channel(2);
+        tx.send(json!({"protocol":"airdrop","event":"protocol.event",
+                       "data":{"event":"asked","id":"r7"}})).unwrap();
+        let start = a.read_test_events(&json!({"cursor":""}), false, &rx).unwrap();
+        assert_eq!(start["busy"], true);
+        assert_eq!(start["caught_up"], false);
+        let args = json!({"cursor":start["cursor"]});
+        a.record_test_event(&rx.try_recv().unwrap());
+        let active = a.read_test_events(&args, true, &rx).unwrap();
+        assert_eq!(active["caught_up"], true);
+        assert_eq!(active["busy"], true);
+        assert_eq!(active["events"][0]["request"], 7);
+        tx.send(json!({"protocol":"airdrop","event":"protocol.stopped"})).unwrap();
+        assert_eq!(a.read_test_events(&args, false, &rx).unwrap()["busy"], true);
+        a.record_test_event(&rx.try_recv().unwrap());
+        assert_eq!(a.read_test_events(&args, false, &rx).unwrap()["gap"], true);
+        let fresh = a.read_test_events(&json!({"cursor":""}), false, &rx).unwrap();
+        assert_eq!(fresh["busy"], false);
+        assert_eq!(fresh["caught_up"], true);
+    }
+
+    #[test]
+    fn only_known_transient_failures_are_retry_candidates() {
+        for (kind, event, retry) in [
+            ("timeout", "timeout", true), ("connection", "lost", true), ("busy", "lost", true),
+            ("cancelled", "cancelled", false), ("storage", "lost", false),
+            ("limit", "lost", false), ("invalid", "lost", false), ("unknown", "lost", false),
+        ] {
+            let row = project(&json!({"event":"lost","id":"r1","failure_kind":kind,
+                                     "reason":"request body read timed out","retryable":!retry})).unwrap();
+            assert_eq!(row, json!({"event":event,"request":1,"failure_kind":kind,"retryable":retry}));
+        }
+        let old = project(&json!({"event":"lost","id":"r1","reason":"timed out"})).unwrap();
+        assert_eq!(old["event"], "timeout");
+        let unknown = project(&json!({"event":"lost","id":"r1","failure_kind":"private",
+                                     "reason":"timed out","retryable":true})).unwrap();
+        assert_eq!(unknown["failure_kind"], "unknown");
+        assert_eq!(unknown["retryable"], false);
+        for kind in ["inline", "upload", "private"] {
+            let row = project(&json!({"event":"stored","id":"r1","payload_kind":kind})).unwrap();
+            if kind == "private" { assert!(row["payload_kind"].is_null()); }
+            else { assert_eq!(row["payload_kind"], kind); }
+        }
     }
 
     #[test]
@@ -178,6 +267,10 @@ mod tests {
         }
         let updates = read(&mut a, &live["cursor"]);
         assert_eq!(updates["events"].as_array().unwrap().len(), 2);
+        let started = &live["events"][2]["unix_ms"];
+        assert!(started.is_u64());
+        assert_eq!(updates["events"][0]["started_ms"], *started);
+        assert!(updates["events"][1]["started_ms"].is_null());
         assert_eq!(updates["events"][0]["done"], 1024);
         assert_eq!(updates["events"][1]["done"], 1025);
         emit(&mut a, json!({"event":"stored","id":"r1","bytes":1024,"ack_sent":true}));
@@ -225,7 +318,8 @@ mod tests {
     fn reject_bad_cursors_and_invalidate_on_restart_and_revoke() {
         let mut a = Access::default();
         for cursor in [json!(null), json!(42), json!("bad"), json!("x".repeat(58))] {
-            assert!(a.read_test_events(&json!({"cursor":cursor}), false).is_err());
+            let (_tx, rx) = broadcast::channel(1);
+            assert!(a.read_test_events(&json!({"cursor":cursor}), false, &rx).is_err());
         }
         let start = read(&mut a, &json!(""));
         a.record_test_event(&json!({"protocol":"localsend","event":"protocol.started"}));

@@ -2460,25 +2460,30 @@ export class SettingsView {
         );
         const sw = toggle(!item.blocked, (allow) => {
           void (async () => {
+            let commandError = '';
             try {
               await setCardBlocked(item.id, !allow);
             } catch (err) {
-              this.cardError = errorText(err);
-              this.renderPage();
-              return;
+              // A lost acknowledgement does not mean the service rejected the change.
+              commandError = errorText(err) || t('set.card.stateChanged');
             }
             try {
-              this.bundle = await getSettingsBundle();
-              const fresh = serviceFrom(this.bundle, this.state);
+              const bundle = await getSettingsBundle();
+              // Disconnected services have no list. Don't interpret that as "allow all".
+              if (!Array.isArray((bundle as SettingsBundleDto & BundleExtras).service?.blockedCards)) {
+                throw new Error(t('set.card.stateChanged'));
+              }
+              const fresh = serviceFrom(bundle, this.state);
+              this.bundle = bundle;
               this.svc.card = this.svcSaved.card = fresh.card;
               this.svc.hardwareId = this.svcSaved.hardwareId = fresh.hardwareId;
               this.svc.manualCard = this.svcSaved.manualCard = fresh.manualCard;
               this.svc.manualModel = this.svcSaved.manualModel = fresh.manualModel;
               this.svc.blockedCards = this.svcSaved.blockedCards = fresh.blockedCards;
-              const blocked = fresh.blockedCards.some((id) => id.trim().toUpperCase() === item.id.toUpperCase());
-              this.cardError = t(blocked === !allow ? 'set.card.applied' : 'set.card.stateChanged');
+              const blocked = fresh.blockedCards.some((id) => id.trim().toUpperCase() === item.id.trim().toUpperCase());
+              this.cardError = commandError || t(blocked === !allow ? 'set.card.applied' : 'set.card.stateChanged');
             } catch {
-              this.cardError = t('set.card.stateChanged');
+              this.cardError = commandError || t('set.card.stateChanged');
             }
             this.renderPage();
           })();

@@ -1767,7 +1767,7 @@ async fn run(
                     }
                     Action::Clear => {tr.cancel_defaults();d.staged.lock().unwrap().clear()},
                     Action::Service(v) => {
-                        if v["do"]=="card-manual"||v["do"]=="cards"{s.card_message.clear();}
+                        if v["do"]=="card-manual"||v["do"]=="card-block"||v["do"]=="cards"{s.card_message.clear();}
                         #[cfg(test)]
                         if fixture.is_some() {
                             if v["do"]=="cards"{
@@ -1776,6 +1776,7 @@ async fn run(
                                 }
                             }
                             if v["do"]=="card-manual"{s.card_message=L::t(if v["model"]=="wrong"{"set.card.mismatch"}else{"set.card.applied"});}
+                            if v["do"]=="card-block"{s.card_message=L::t("set.card.applied");}
                             let mut safe = v.clone();
                             if let Some(password) = safe.as_object_mut().unwrap().remove("password")
                             {
@@ -2014,13 +2015,23 @@ async fn run(
                         dirty = true
                     }
                     "service.card-manual" => {
-                        s.card_message = L::t(
-                            if v["data"]["error"].as_str().unwrap_or_default().is_empty() {
-                                "set.card.applied"
-                            } else {
-                                "set.card.mismatch"
-                            },
-                        );
+                        let err = v["data"]["error"].as_str().unwrap_or_default();
+                        s.card_message = L::t(if err.is_empty() {
+                            "set.card.applied"
+                        } else if err.contains("blocked") {
+                            "set.card.blockedError"
+                        } else {
+                            "set.card.mismatch"
+                        });
+                        dirty = true
+                    }
+                    "service.card-block" => {
+                        let err = v["data"]["error"].as_str().unwrap_or_default();
+                        s.card_message = if err.is_empty() {
+                            L::t("set.card.applied")
+                        } else {
+                            err.to_owned()
+                        };
                         dirty = true
                     }
                     "service.wifi-connect" => {

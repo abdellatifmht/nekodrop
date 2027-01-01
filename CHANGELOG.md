@@ -6,6 +6,20 @@
 
 ---
 
+## v3.9.6 (Preview / 预览版)
+
+### 中文
+
+- **选择 AirDrop 可以使用的 Wi-Fi 网卡**：在设置中关掉想留给 Windows 的网卡。即使拔掉其他网卡，NekoDrop 也不会接管它。设置按硬件 ID 保存，具有相同硬件 ID 的网卡共用一个开关。感谢 @Futaoj（#946）。
+- **新增土耳其语**：客户端、安装程序和 Apple ID 安全密钥助手现已支持土耳其语。客户端的 1,136 条文案包含本次新增的 7 条网卡设置文案。感谢 @ismailbuzdan（#948）。
+
+### English
+
+- **Choose which Wi-Fi adapters AirDrop can use.** Switch off an adapter in Settings to reserve it for Windows. NekoDrop won't take it over even if you unplug the other adapters. Adapters with the same hardware ID share a switch. Thanks to @Futaoj (#946).
+- **Turkish is now available** in the client, installer and Apple ID security key helper. The 1,136 client strings include the seven new adapter settings strings. Thanks to @ismailbuzdan (#948).
+
+---
+
 ## v3.9.5 (Preview / 预览版)
 
 ### 中文

@@ -80,6 +80,13 @@ pub fn normalize_hardware_id(hardware_id: &str) -> String {
     hardware_id.trim().to_ascii_uppercase()
 }
 
+/// The block list matches prefixes, so only accept the full model IDs emitted by candidates.
+pub fn valid_block_id(hw: &str) -> bool {
+    crate::card_catalog::parse_pnp_id(hw).is_some_and(|(bus, vendor, device)| {
+        crate::card_catalog::hardware_id_of(bus, &vendor, &device) == hw
+    })
+}
+
 /// Sets the user's manual card override used by [`find`] when no catalog card matches.
 pub fn set_manual_selection(hardware_id: impl Into<String>, model: impl Into<String>) {
     if let Ok(mut guard) = manual_lock().write() {
@@ -98,7 +105,7 @@ pub fn set_blocked_cards(ids: &[String]) {
     let mut normalized = Vec::new();
     for id in ids {
         let norm = normalize_hardware_id(id);
-        if !norm.is_empty() && !normalized.iter().any(|existing: &String| existing == &norm) {
+        if valid_block_id(&norm) && !normalized.iter().any(|existing: &String| existing == &norm) {
             normalized.push(norm);
         }
     }

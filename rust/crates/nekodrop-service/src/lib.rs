@@ -85,16 +85,13 @@ fn run_give_back() -> ExitCode {
         return ExitCode::FAILURE;
     }
     #[cfg(windows)]
-    let restored = stuck_id
-        .as_deref()
-        .and_then(|id| card::find(Some(id)))
-        .or_else(|| card::find(None));
-    #[cfg(windows)]
-    if let Some(c) = restored {
-        if let Some(wlan_id) = c.network_interface_id {
+    if let Some(id) = stuck_id {
+        // Resolve the exact PnP instance after hand-back. A catalog search can
+        // miss a manual/plugin adapter or pick an unrelated second card.
+        if let Some(wlan_id) = card::network_interface_id(&id) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             let _ =
-                wlan_backup::restore(&default_data_dir(), wlan_id, &c.instance_id, None, &|| {
+                wlan_backup::restore(&default_data_dir(), wlan_id, &id, None, &|| {
                     std::time::Instant::now() >= deadline
                 });
         }

@@ -334,10 +334,7 @@ impl Desktop {
                 let link = self.core.service_link().ok_or("service disconnected")?;
                 let hw = a["id"].as_str().ok_or("missing hardware ID")?;
                 let blocked = a["blocked"].as_bool().ok_or("missing blocked flag")?;
-                if !link.card_block(hw, blocked).await {
-                    return Err("service disconnected".into());
-                }
-                self.fetch_cards().await;
+                link.card_block(hw, blocked).await?;
             }
             "get_cards" => {
                 self.fetch_cards().await;

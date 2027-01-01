@@ -4302,6 +4302,15 @@ fn blocked_cards_prevent_takeover_and_fallback() {
     assert_eq!(s.snapshot()["hardwareId"], mt_hw);
     assert_eq!(h.state().bound_proxy_cards, vec![mt_hw.clone()]);
 
+    for hw in ["PCI", "USB", r"PCI\VEN_14C3", r"USB\VID_0BDA&PID_123", r"PCI\VEN_14C3&DEV_7925\X"] {
+        let reply = s.dispatch(
+            1,
+            &json!({"do":"card-block","hw":hw,"blocked":true,"requestId":17}),
+            t,
+        );
+        assert_eq!(reply[0], json!({"event":"card-block","error":"invalid hardware ID","requestId":17}));
+        assert_eq!(s.snapshot()["blockedCards"], json!([]));
+    }
     // 2. Block MT7925 while it is actively taken over: hands MT7925 back to Windows
     //    and switches over to the remaining unblocked USB adapter.
     let reply = s.dispatch(1, &json!({"do":"card-block","hw":mt_hw,"blocked":true}), t);

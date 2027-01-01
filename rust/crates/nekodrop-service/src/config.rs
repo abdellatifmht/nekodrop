@@ -240,7 +240,12 @@ impl ServiceConfig {
                         }
                     }
                 }
-                serde_json::from_value(serde_json::Value::Object(obj)).ok()
+                let mut config: Self = serde_json::from_value(serde_json::Value::Object(obj)).ok()?;
+                config.blocked_cards.retain_mut(|hw| {
+                    *hw = crate::card::normalize_hardware_id(hw);
+                    crate::card::valid_block_id(hw)
+                });
+                Some(config)
             })
             .unwrap_or_default()
     }
@@ -491,6 +496,17 @@ mod tests {
                 seen_utc: "2026-01-02T03:04:05Z".into(),
             })
         );
+    }
+
+    #[test]
+    fn ignores_broad_card_prefixes_on_load() {
+        let dir = test_dir("blocked-prefix");
+        let path = dir.path().join("service.json");
+        fs::write(
+            &path,
+            r#"{"blockedCards":["USB","PCI\\VEN_14C3"," usb\\vid_0bda&pid_c820 "]}"#,
+        ).unwrap();
+        assert_eq!(ServiceConfig::load(&path).blocked_cards, vec![r"USB\VID_0BDA&PID_C820"]);
     }
 
     #[test]

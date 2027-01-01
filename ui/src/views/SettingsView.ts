@@ -2462,7 +2462,12 @@ export class SettingsView {
           void (async () => {
             try {
               await setCardBlocked(item.id, !allow);
-              this.cardError = t('set.card.applied');
+            } catch (err) {
+              this.cardError = errorText(err);
+              this.renderPage();
+              return;
+            }
+            try {
               this.bundle = await getSettingsBundle();
               const fresh = serviceFrom(this.bundle, this.state);
               this.svc.card = this.svcSaved.card = fresh.card;
@@ -2470,8 +2475,10 @@ export class SettingsView {
               this.svc.manualCard = this.svcSaved.manualCard = fresh.manualCard;
               this.svc.manualModel = this.svcSaved.manualModel = fresh.manualModel;
               this.svc.blockedCards = this.svcSaved.blockedCards = fresh.blockedCards;
-            } catch (err) {
-              this.cardError = errorText(err);
+              const blocked = fresh.blockedCards.some((id) => id.trim().toUpperCase() === item.id.toUpperCase());
+              this.cardError = t(blocked === !allow ? 'set.card.applied' : 'set.card.stateChanged');
+            } catch {
+              this.cardError = t('set.card.stateChanged');
             }
             this.renderPage();
           })();

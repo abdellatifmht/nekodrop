@@ -1457,7 +1457,7 @@ impl Supervisor {
             "card-block" => {
                 let hw = card::normalize_hardware_id(cmd["hw"].as_str().unwrap_or(""));
                 let blocked = cmd["blocked"].as_bool();
-                let error = if hw.is_empty() || blocked.is_none() {
+                let error = if !card::valid_block_id(&hw) || blocked.is_none() {
                     "invalid hardware ID"
                 } else {
                     let block = blocked.unwrap();
@@ -1540,7 +1540,11 @@ impl Supervisor {
                     }
                     ""
                 };
-                replies.push(json!({"event":"card-block","error":error}))
+                let mut reply = json!({"event":"card-block","error":error});
+                if let Some(id) = cmd["requestId"].as_u64() {
+                    reply["requestId"] = json!(id);
+                }
+                replies.push(reply)
             }
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {

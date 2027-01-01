@@ -226,6 +226,7 @@ fn language_name(code: &str) -> &str {
         "uk" => "Українська",
         "th" => "ไทย",
         "ar" => "العربية",
+        "tr" => "Türkçe",
         other => other,
     }
 }
@@ -1142,6 +1143,18 @@ mod history_tests {
             history_content_height(ONE_PAGE_ROWS) - HISTORY_VIEWPORT_HEIGHT,
             56.
         );
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn turkish_is_available_in_language_picker() {
+        assert_eq!(language_name("tr"), "Türkçe");
+        assert!(locale_choices().iter().any(|(code, name)| code == "tr" && name == "Türkçe"));
+        assert_eq!(language_label("tr"), "Türkçe");
     }
 }
 

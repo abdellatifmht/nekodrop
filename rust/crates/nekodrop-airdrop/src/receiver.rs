@@ -921,6 +921,10 @@ enum UploadFail {
 }
 
 impl UploadFail {
+    fn truncated(what: &'static str) -> Self {
+        Self::Read(io::Error::new(io::ErrorKind::UnexpectedEof, what))
+    }
+
     // Preserve the wire response while distinguishing a broken connection
     // from a malformed request, both of which can otherwise be HTTP 400.
     fn report(self, incoming: &Incoming, acc: &Accepted) -> Option<(u16, String)> {
@@ -1116,6 +1120,13 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let received = rx_start.elapsed();
     let (bytes, stored) = match extractor.finish(incoming, &acc).await {
         Ok(s) => s,
+        // Missing final chunks are tolerated for whole archives. When EOF
+        // interrupted an incomplete one, retain the existing 422 response.
+        Err(UploadFail::Http(422, msg)) if !ended => {
+            incoming.failed_as(&acc, "connection", &msg);
+            let _ = reject(conn, "/Upload", 422, &msg).await;
+            return false;
+        }
         Err(err) => {
             if let Some((st, msg)) = err.report(incoming, &acc) {
                 let _ = reject(conn, "/Upload", st, &msg).await;
@@ -1186,7 +1197,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 log::info!("upload {tid}: {transferred} bytes received, a complete archive with no end marker");
                                 return Ok(false);
                             }
-                            return Err(UploadFail::Http(400, "truncated request body".into()));
+                            return Err(UploadFail::truncated("truncated request body"));
                         }
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
@@ -1233,13 +1244,13 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     match read {
                         Ok(0) => {
                             if !conn.buffered().is_empty() {
-                                return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                                return Err(UploadFail::truncated("truncated chunk-size line"));
                             }
                             if wire_total > 0 {
                                 log::info!("chunked body ended without its closing chunk after {wire_total} bytes");
                                 return Ok(false);
                             }
-                            return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                            return Err(UploadFail::truncated("missing chunk-size line"));
                         }
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
@@ -1275,7 +1286,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 while left > 0 {
                     if conn.buffered().is_empty() {
                         match fill_or_abort(conn, READ_IDLE_TIMEOUT, acc, stop_rx).await {
-                            Ok(0) => return Err(UploadFail::Http(400, "truncated chunk data".into())),
+                            Ok(0) => return Err(UploadFail::truncated("truncated chunk data")),
                             Ok(_) => {}
                             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
                             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
@@ -1296,7 +1307,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     left -= take as u64;
                 }
                 tokio::select! {
-                    r = conn.chunk_end(READ_IDLE_TIMEOUT) => r?,
+                    r = conn.read_chunk_end(READ_IDLE_TIMEOUT) => r.map_err(UploadFail::Read)?,
                     _ = acc.abort.notified() => return Err(UploadFail::Cancelled),
                     _ = stop_rx.changed() => return Err(UploadFail::Cancelled),
                 }
@@ -1317,6 +1328,8 @@ mod tests {
             (UploadFail::Http(408, "body".into()), Some(408), "timeout"),
             (UploadFail::Read(io::Error::new(io::ErrorKind::TimedOut, "trailers")), Some(408), "timeout"),
             (UploadFail::Read(io::ErrorKind::ConnectionReset.into()), Some(400), "connection"),
+            (UploadFail::truncated("truncated request body"), Some(400), "connection"),
+            (UploadFail::truncated("truncated chunk data"), Some(400), "connection"),
             (UploadFail::Http(400, "bad chunk".into()), Some(400), "invalid"),
             (UploadFail::Http(413, "full".into()), Some(413), "limit"),
             (UploadFail::Http(422, "invalid archive".into()), Some(422), "invalid"),

@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! A cursor belongs to one uninterrupted desktop/worker lifetime. Readers
 //! keep their own position, so starting a test never resets another reader.
-use super::{Access, now};
+use super::{Access, Call, now};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
 const CAPACITY: usize = 512;
 const PAGE: usize = 64;
+
+pub(super) struct PendingRead {
+    call: Call,
+    token: String,
+    deadline: Instant,
+}
 
 pub(super) struct Journal {
     epoch: Uuid,
@@ -18,6 +25,47 @@ pub(super) struct Journal {
 }
 
 impl Access {
+    // The pipe serves one call at a time. A read-only buffer query (no values)
+    // gets a tagged reply through the worker's normal FIFO, after earlier
+    // stdout / mpsc events. Keep processing desktop frames while it travels.
+    pub(super) fn start_test_read(&mut self, call: Call, enqueue: impl FnOnce(&Value) -> bool) {
+        let token = Uuid::new_v4().to_string();
+        let queued = enqueue(&json!({"protocol":"airdrop","request":token}));
+        self.test_read = Some(PendingRead {
+            call, token, deadline: Instant::now() + Duration::from_secs(2),
+        });
+        if !queued {
+            self.finish_test_read(true, false);
+        }
+    }
+
+    pub(in crate::live) fn poll_test_read(
+        &mut self, frame: Option<&Value>, busy: bool, events: &broadcast::Receiver<Value>,
+    ) {
+        let Some(pending) = self.test_read.as_ref() else { return };
+        if pending.call.1.is_closed() {
+            self.test_read = None;
+            return;
+        }
+        let air = frame.filter(|v| v["protocol"] == "airdrop");
+        let restarted = air.is_some_and(|v| matches!(v["event"].as_str(),
+                                                     Some("protocol.started" | "protocol.stopped")));
+        let ack = air.is_some_and(|v| v["event"] == "protocol.event"
+            && v["data"]["event"] == "buffer-status"
+            && v["data"]["request"].as_str() == Some(pending.token.as_str()));
+        let expired = Instant::now() >= pending.deadline;
+        if ack || restarted || expired {
+            self.finish_test_read(busy, ack && !expired && events.is_empty());
+        }
+    }
+
+    fn finish_test_read(&mut self, busy: bool, caught_up: bool) {
+        let Some(PendingRead { call: (req, reply), .. }) = self.test_read.take() else { return };
+        let result = self.read_test_events(&req["arguments"], busy, caught_up)
+            .unwrap_or_else(|error| json!({"error":error}));
+        let _ = reply.send(result);
+    }
+
     pub(in crate::live) fn record_test_event(&mut self, frame: &Value) {
         let Some(journal) = &mut self.test_events else { return };
         if frame["protocol"] != "airdrop" {
@@ -55,15 +103,12 @@ impl Access {
         }
     }
 
-    pub(super) fn read_test_events(
-        &mut self, args: &Value, busy: bool, events: &broadcast::Receiver<Value>,
+    fn read_test_events(
+        &mut self, args: &Value, busy: bool, caught_up: bool,
     ) -> Result<Value, &'static str> {
         let cursor = args["cursor"].as_str().filter(|s| s.len() <= 57)
             .ok_or("invalid_test_cursor")?;
-        // The MCP call can win select! ahead of an already queued offer or
-        // worker restart. Never tell even a schema-1 reader it is safe to send
-        // until the desktop has processed those frames. Do not consume them here.
-        let caught_up = events.is_empty();
+        // Older clients only consult busy before sending.
         let busy = busy || !caught_up;
         let gap = || json!({"schema":1, "gap":true, "busy":busy, "caught_up":caught_up,
                             "cursor":null, "more":false, "events":[]});
@@ -169,36 +214,80 @@ mod tests {
     use super::*;
 
     fn read(access: &mut Access, cursor: &Value) -> Value {
-        let (_tx, rx) = broadcast::channel(1);
-        access.read_test_events(&json!({"cursor":cursor}), false, &rx).unwrap()
+        access.read_test_events(&json!({"cursor":cursor}), false, true).unwrap()
     }
 
     fn emit(access: &mut Access, data: Value) {
         access.record_test_event(&json!({"protocol":"airdrop","event":"protocol.event","data":data}));
     }
 
+    fn pending(a: &mut Access, cursor: &Value) -> (tokio::sync::oneshot::Receiver<Value>, Value) {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let mut token = Value::Null;
+        a.start_test_read((json!({"arguments":{"cursor":cursor}}), reply), |params| {
+            assert!(params.get("values").is_none());
+            assert_eq!(params["protocol"], "airdrop");
+            token = params["request"].clone();
+            true
+        });
+        assert!(token.is_string());
+        (rx, json!({"protocol":"airdrop","event":"protocol.event",
+                    "data":{"event":"buffer-status","request":token}}))
+    }
+
     #[test]
-    fn queued_frames_block_idle_without_stealing_events_from_the_desktop() {
+    fn idle_requires_matching_worker_reply_and_a_drained_desktop_queue() {
         let mut a = Access::default();
         let (tx, mut rx) = broadcast::channel(2);
-        tx.send(json!({"protocol":"airdrop","event":"protocol.event",
-                       "data":{"event":"asked","id":"r7"}})).unwrap();
-        let start = a.read_test_events(&json!({"cursor":""}), false, &rx).unwrap();
-        assert_eq!(start["busy"], true);
-        assert_eq!(start["caught_up"], false);
-        let args = json!({"cursor":start["cursor"]});
-        a.record_test_event(&rx.try_recv().unwrap());
-        let active = a.read_test_events(&args, true, &rx).unwrap();
+        let start = read(&mut a, &json!(""));
+        let (mut reply, ack) = pending(&mut a, &start["cursor"]);
+        let mut unrelated = ack.clone();
+        unrelated["data"]["request"] = json!("other-reader");
+        a.poll_test_read(Some(&unrelated), false, &rx);
+        assert!(reply.try_recv().is_err());
+        // This earlier offer was still in the worker pipe at query time.
+        emit(&mut a, json!({"event":"asked","id":"r7"}));
+        a.poll_test_read(Some(&ack), true, &rx);
+        let active = reply.try_recv().unwrap();
         assert_eq!(active["caught_up"], true);
         assert_eq!(active["busy"], true);
         assert_eq!(active["events"][0]["request"], 7);
+
+        let (mut reply, ack) = pending(&mut a, &active["cursor"]);
         tx.send(json!({"protocol":"airdrop","event":"protocol.stopped"})).unwrap();
-        assert_eq!(a.read_test_events(&args, false, &rx).unwrap()["busy"], true);
-        a.record_test_event(&rx.try_recv().unwrap());
-        assert_eq!(a.read_test_events(&args, false, &rx).unwrap()["gap"], true);
-        let fresh = a.read_test_events(&json!({"cursor":""}), false, &rx).unwrap();
+        a.poll_test_read(Some(&ack), false, &rx);
+        let behind = reply.try_recv().unwrap();
+        assert_eq!(behind["busy"], true);
+        assert_eq!(behind["caught_up"], false);
+        let (mut reply, _) = pending(&mut a, &behind["cursor"]);
+        let stopped = rx.try_recv().unwrap();
+        a.record_test_event(&stopped);
+        a.poll_test_read(Some(&stopped), false, &rx);
+        assert_eq!(reply.try_recv().unwrap()["gap"], true);
+
+        let (mut reply, ack) = pending(&mut a, &json!(""));
+        a.poll_test_read(Some(&ack), false, &rx);
+        let fresh = reply.try_recv().unwrap();
         assert_eq!(fresh["busy"], false);
         assert_eq!(fresh["caught_up"], true);
+    }
+
+    #[test]
+    fn unavailable_worker_timeout_and_revoke_never_signal_idle() {
+        let mut a = Access::default();
+        let (_tx, rx) = broadcast::channel(1);
+        let (reply, mut result) = tokio::sync::oneshot::channel();
+        a.start_test_read((json!({"arguments":{"cursor":""}}), reply), |_| false);
+        assert_eq!(result.try_recv().unwrap()["busy"], true);
+        let (mut reply, _) = pending(&mut a, &json!(""));
+        a.test_read.as_mut().unwrap().deadline = Instant::now();
+        a.poll_test_read(None, false, &rx);
+        assert_eq!(reply.try_recv().unwrap()["caught_up"], false);
+        let (mut reply, ack) = pending(&mut a, &json!(""));
+        a.configure(&mut Default::default(), false, false);
+        a.poll_test_read(Some(&ack), false, &rx);
+        assert!(reply.try_recv().is_err());
+        assert!(a.test_read.is_none() && a.test_events.is_none());
     }
 
     #[test]
@@ -318,8 +407,7 @@ mod tests {
     fn reject_bad_cursors_and_invalidate_on_restart_and_revoke() {
         let mut a = Access::default();
         for cursor in [json!(null), json!(42), json!("bad"), json!("x".repeat(58))] {
-            let (_tx, rx) = broadcast::channel(1);
-            assert!(a.read_test_events(&json!({"cursor":cursor}), false, &rx).is_err());
+            assert!(a.read_test_events(&json!({"cursor":cursor}), false, true).is_err());
         }
         let start = read(&mut a, &json!(""));
         a.record_test_event(&json!({"protocol":"localsend","event":"protocol.started"}));

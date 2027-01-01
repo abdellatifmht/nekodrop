@@ -56,7 +56,7 @@ Tell the assistant which devices you have. Use `test_begin` and `test_results` o
 
 ### Automating AirDrop receive tests
 
-Use the read-only `test_events` tool on the existing local MCP connection. Before sending, call it with an empty cursor to mark the current position. Queued desktop events set `caught_up: false` and `busy: true`. Read again later with the returned cursor. Start only after draining all pages with no gaps or unexpected events and seeing `busy: false`. Idle describes only the instant of the check.
+Use the read-only `test_events` tool on the existing local MCP connection. Before sending, call it with an empty cursor to mark the current position. Each read waits for a read-only buffer status reply behind earlier worker events. An offline worker, a missing reply after two seconds or queued desktop events set `caught_up: false` and `busy: true`. Read again later with the returned cursor. Start only after draining all pages with no gaps or unexpected events and seeing `busy: false`. Idle describes only the instant of the check.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_events","arguments":{"cursor":""}}}

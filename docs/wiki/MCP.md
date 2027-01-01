@@ -69,7 +69,7 @@ args = ["--stdio"]
 
 ### 自动测试 AirDrop 接收
 
-通过本机 MCP 调用只读工具 `test_events`。发送前用空游标标记当前位置。桌面仍有排队事件时会返回 `caught_up: false` 和 `busy: true`，稍后用返回的游标继续读。确认没有意外事件、没有缺口、已读完所有页且 `busy` 为 false 后再发送。空闲只代表查询时刻的状态。
+通过本机 MCP 调用只读工具 `test_events`。发送前用空游标标记当前位置。每次查询通过只读缓冲区状态回执确认接收进程此前输出的事件已到达桌面。进程离线、2 秒内没有回执或桌面仍有排队事件时会返回 `caught_up: false` 和 `busy: true`，稍后用返回的游标继续读。确认没有意外事件、没有缺口、已读完所有页且 `busy` 为 false 后再发送。空闲只代表查询时刻的状态。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_events","arguments":{"cursor":""}}}

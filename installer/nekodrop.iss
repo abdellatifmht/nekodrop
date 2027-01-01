@@ -41,6 +41,7 @@ Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
+Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [CustomMessages]
 Mcp=AI assistant (MCP)
@@ -96,6 +97,14 @@ uk.StartNow=Запустити nekodrop
 uk.Desktop=Створити ярлик на робочому столі
 uk.ClashEgress=Стежити за Wi-Fi nekodrop у клієнтах Clash (для режиму TUN)
 uk.ServiceDisabled=nekodrop оновлено. AirDrop призупинено, бо його службу Windows вимкнено.%n%nЩоб знову користуватися ним, установіть для служби nekodrop AirDrop тип запуску «Автоматично» і запустіть її в «Службах» Windows.
+
+tr.Mcp=Yapay zekâ asistanı (MCP)
+tr.ServiceDisabled=nekodrop güncellendi. Windows hizmeti devre dışı olduğundan AirDrop duraklatıldı.%n%nTekrar kullanmak için Windows Hizmetleri’nde nekodrop AirDrop hizmetinin başlangıç türünü Otomatik olarak ayarlayın ve hizmeti başlatın.
+tr.Installing=Sürücü, TAP bağdaştırıcısı, güvenlik duvarı kuralları ve nekodrop hizmeti yükleniyor (yaklaşık bir dakika)…
+tr.Failed=nekodrop sistem bileşenleri yüklenemedi:%n%n%1%n%nTam günlük: %2
+tr.StartNow=nekodrop’u başlat
+tr.Desktop=Masaüstü kısayolu oluştur
+tr.ClashEgress=Clash istemcilerinde nekodrop Wi-Fi bağlantısını izle (TUN için isteğe bağlı)
 
 [Tasks]
 #ifndef WpfRollback

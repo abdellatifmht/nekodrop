@@ -1340,6 +1340,7 @@ async fn run(
             if s.mcp.enabled {
                 access.observe(v);
                 access.record_test_event(v);
+                access.poll_test_read(Some(v), !tr.finished(), &events);
             }
         }
         let mut heartbeat = false;
@@ -2038,6 +2039,7 @@ async fn run(
                 }
             },
             Input::Tick => {
+                access.poll_test_read(None, !tr.finished(), &events);
                 race.poll(&d,&s);
                 counter += 1;
                 if s.download.as_ref().is_some_and(|d| d.settled(std::time::Instant::now())) {

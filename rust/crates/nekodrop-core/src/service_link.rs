@@ -230,7 +230,7 @@ impl ServiceLink {
         self.state_rx.clone()
     }
 
-    /// Subscribes to non-`state` pipe events (`cards`, `card-manual`, `wifi-connect`, `client-quit`, `log`).
+    /// Subscribes to non-`state` pipe events (`cards`, `card-manual`, `card-block`, `wifi-connect`, `client-quit`, `log`).
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
         self.events_tx.subscribe()
     }
@@ -353,6 +353,15 @@ impl ServiceLink {
             "do": service_protocol::commands::CARD_MANUAL,
             "hw": hardware_id,
             "model": model,
+        }))
+        .await
+    }
+
+    pub async fn card_block(&self, hardware_id: &str, blocked: bool) -> bool {
+        self.send_command(json!({
+            "do": service_protocol::commands::CARD_BLOCK,
+            "hw": hardware_id,
+            "blocked": blocked,
         }))
         .await
     }

@@ -108,6 +108,7 @@ pub trait HardwareBackend: Send + Sync {
     fn find(&self, instance: Option<&str>) -> Option<CardInfo>;
     fn candidates(&self) -> Vec<CardCandidate>;
     fn manual(&self, hw: &str, model: &str);
+    fn blocked(&self, _hw: &[String]) {}
     fn native(&self, c: &CardInfo) -> Native;
     fn native_private(&self, _id: Uuid, _net: &WlanNetwork) -> bool { false }
     fn tap_category(&self, _id: Uuid, _private: bool) -> crate::network_category::Category {
@@ -422,6 +423,12 @@ impl SupervisorInner {
         self.caps = c.profile.capabilities.clone();
         self.card_name = format!("{} {}", c.profile.vendor_name, c.profile.family_name);
         self.config.apply_card_mode_default(&c.instance_id)
+    }
+    fn clear_card(&mut self) {
+        self.active_profile = None;
+        self.active_instance_id.clear();
+        self.caps = AdapterCapabilities::INTEL_DEFAULT;
+        self.card_name.clear();
     }
     fn mode_selection_noop(&self, m: NetMode) -> bool {
         m == self.config.mode
@@ -747,6 +754,7 @@ impl SupervisorInner {
             "hardwareId":self.active_profile.as_ref().map(|p|p.hardware_id()),
             "manualCard": self.config.manual_card,
             "manualModel": self.config.manual_model,
+            "blockedCards": self.config.blocked_cards,
             "wifi": self.wifi,
             "wifiCategory": self.category_view(),
             "stationTapId": self.config.station_tap_id.filter(|_|self.rt.station),
@@ -990,6 +998,7 @@ impl Supervisor {
             return;
         }
         let cfg = self.lock().config.clone();
+        self.hw.blocked(&cfg.blocked_cards);
         self.hw.manual(&cfg.manual_card, &cfg.manual_model);
         let card = self.hw.find(None);
         let mut s = self.lock();
@@ -1396,7 +1405,11 @@ impl Supervisor {
                 } else {
                     cmd["model"].as_str().unwrap_or("")
                 };
-                let error = if !hw.is_empty() && manual_profile(hw, model).is_none() {
+                let error = if !hw.is_empty()
+                    && card::matches_blocked_list(hw, &s.config.blocked_cards)
+                {
+                    "this card is blocked"
+                } else if !hw.is_empty() && manual_profile(hw, model).is_none() {
                     "this model does not fit this card"
                 } else {
                     s.config.manual_card = hw.into();
@@ -1410,12 +1423,99 @@ impl Supervisor {
                     } else if let Some(card) = self.hw.find(None) {
                         s.card(&card);
                     } else {
-                        s.card_name.clear();
-                        s.active_instance_id.clear();
+                        s.clear_card();
                     }
                     ""
                 };
                 replies.push(json!({"event":"card-manual","error":error}))
+            }
+            "card-block" => {
+                let hw = card::normalize_hardware_id(cmd["hw"].as_str().unwrap_or(""));
+                let blocked = cmd["blocked"].as_bool();
+                let error = if hw.is_empty() || blocked.is_none() {
+                    "invalid hardware ID"
+                } else {
+                    let block = blocked.unwrap();
+                    if block {
+                        if !s
+                            .config
+                            .blocked_cards
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&hw))
+                        {
+                            s.config.blocked_cards.push(hw.clone());
+                        }
+                        if !s.config.manual_card.is_empty()
+                            && card::matches_blocked_list(
+                                &s.config.manual_card,
+                                &s.config.blocked_cards,
+                            )
+                        {
+                            s.config.manual_card.clear();
+                            s.config.manual_model.clear();
+                            self.hw.manual("", "");
+                        }
+                    } else {
+                        s.config
+                            .blocked_cards
+                            .retain(|existing| !existing.eq_ignore_ascii_case(&hw));
+                    }
+                    self.hw.blocked(&s.config.blocked_cards);
+                    save = true;
+
+                    if block {
+                        let active_blocked = s.rt.card.as_ref().is_some_and(|c| {
+                            card::matches_blocked_list(&c.instance_id, &s.config.blocked_cards)
+                                || card::matches_blocked_list(
+                                    &c.hardware_id,
+                                    &s.config.blocked_cards,
+                                )
+                        }) || s.active_profile.as_ref().is_some_and(|p| {
+                            card::matches_blocked_list(
+                                &p.hardware_id(),
+                                &s.config.blocked_cards,
+                            )
+                        });
+                        if active_blocked {
+                            let replacement = self.hw.find(None);
+                            if s.rt.wanted || s.rt.card.is_some() {
+                                let has_next = replacement.is_some();
+                                s.rt.resume = has_next;
+                                s.rt.quit_return = has_next;
+                                s.queue(Work::Return);
+                            } else if let Some(card) = replacement {
+                                s.card(&card);
+                                if !s.config.paused_after_quit
+                                    && s.effective_mode().is_always_on()
+                                {
+                                    s.start(false);
+                                }
+                            } else {
+                                s.clear_card();
+                                if s.state == RadioState::Error {
+                                    s.state = RadioState::Off;
+                                    s.detail.clear();
+                                    s.rt.hold = false;
+                                }
+                            }
+                        }
+                    } else if s.rt.card.is_none() {
+                        if let Some(card) = self.hw.find(None) {
+                            s.card(&card);
+                            s.rt.hold = false;
+                            s.rt.retries = 0;
+                            s.rt.retry_at = None;
+                            if s.rt.wanted
+                                || (!s.config.paused_after_quit
+                                    && s.effective_mode().is_always_on())
+                            {
+                                s.start(true);
+                            }
+                        }
+                    }
+                    ""
+                };
+                replies.push(json!({"event":"card-block","error":error}))
             }
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {

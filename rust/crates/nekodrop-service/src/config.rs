@@ -130,6 +130,9 @@ pub struct ServiceConfig {
     pub manual_card: String,
     /// The user's manual model key, `""` for automatic.
     pub manual_model: String,
+    /// Hardware IDs (`PCI\VEN_xxxx&DEV_yyyy`, `USB\VID_xxxx&PID_yyyy`) the service must never take over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_cards: Vec<String>,
     /// In on-demand mode, give the card back shortly after a transfer completes.
     #[serde(alias = "quickReleaseOnDemand")]
     pub quick_release_ondemand: bool,
@@ -178,6 +181,7 @@ impl Default for ServiceConfig {
             station_tap_id: None,
             manual_card: String::new(),
             manual_model: String::new(),
+            blocked_cards: Vec::new(),
             quick_release_ondemand: false,
             idle_seconds: 90,
             card_off_bus: false,
@@ -436,6 +440,7 @@ mod tests {
         assert_eq!(cfg.station_tap_id, None);
         assert_eq!(cfg.manual_card, "");
         assert_eq!(cfg.manual_model, "");
+        assert!(cfg.blocked_cards.is_empty());
         assert!(!cfg.quick_release_ondemand);
         assert_eq!(cfg.idle_seconds, 90);
         assert!(!cfg.card_off_bus);
@@ -492,11 +497,12 @@ mod tests {
     fn reads_windows_service_settings() {
         let dir = test_dir("windows");
         let p = dir.path().join("service.json");
-        fs::write(&p,r#"{"Mode":"OnDemand","QuickReleaseOnDemand":true,"VendorInf":"vendor.inf","UnsupportedNetworks":{"Campus":{"Reason":"enterprise","SeenUtc":"2026-01-01T00:00:00Z"}}}"#).unwrap();
+        fs::write(&p,r#"{"Mode":"OnDemand","QuickReleaseOnDemand":true,"VendorInf":"vendor.inf","BlockedCards":["PCI\\VEN_14C3&DEV_7925"],"UnsupportedNetworks":{"Campus":{"Reason":"enterprise","SeenUtc":"2026-01-01T00:00:00Z"}}}"#).unwrap();
         let c = ServiceConfig::load(&p);
         assert_eq!(c.mode, NetMode::OnDemand);
         assert_eq!(c.vendor_inf, "vendor.inf");
         assert!(c.quick_release_ondemand);
+        assert_eq!(c.blocked_cards, vec![r"PCI\VEN_14C3&DEV_7925"]);
         assert_eq!(c.unsupported_networks["Campus"].reason, "enterprise");
     }
     #[test]
@@ -514,6 +520,7 @@ mod tests {
         cfg.stable_awdl_address = false;
         cfg.keep_windows_mac = false;
         cfg.idle_seconds = 120;
+        cfg.blocked_cards = vec![r"PCI\VEN_14C3&DEV_7925".into()];
         cfg.station_tap_id =
             Some(uuid::Uuid::parse_str("12345678-1234-1234-1234-1234567890ab").unwrap());
         cfg.unsupported_networks.insert(
@@ -531,6 +538,7 @@ mod tests {
         assert!(raw.contains("\"stableAwdlAddress\": false"));
         assert!(raw.contains("\"keepWindowsMac\": false"));
         assert!(raw.contains("\"startChannel\": 44"));
+        assert!(raw.contains("\"blockedCards\""));
         assert!(raw.contains("\"stationTapId\""));
         assert!(raw.contains("\"unsupportedNetworks\""));
 
@@ -542,6 +550,7 @@ mod tests {
         assert!(!loaded.stable_awdl_address);
         assert!(!loaded.keep_windows_mac);
         assert_eq!(loaded.idle_seconds, 120);
+        assert_eq!(loaded.blocked_cards, vec![r"PCI\VEN_14C3&DEV_7925"]);
         assert_eq!(loaded.station_tap_id, cfg.station_tap_id);
         assert_eq!(
             loaded.unsupported_networks.get("Home").unwrap().reason,

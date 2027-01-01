@@ -57,7 +57,8 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\nekodrop"))
 }
 
-fn apply_manual_card(cfg: &ServiceConfig) {
+fn apply_card_prefs(cfg: &ServiceConfig) {
+    card::set_blocked_cards(&cfg.blocked_cards);
     card::set_manual_selection(cfg.manual_card.clone(), cfg.manual_model.clone());
 }
 
@@ -72,7 +73,7 @@ fn load_system_radio_plugins(cfg: &ServiceConfig) -> RadioPluginHost {
 
 fn run_give_back() -> ExitCode {
     let cfg = ServiceConfig::load(&default_config_path());
-    apply_manual_card(&cfg);
+    apply_card_prefs(&cfg);
     let plugins = load_system_radio_plugins(&cfg);
     let sup = Supervisor::new(cfg, &plugins);
     sup.shutdown();
@@ -95,7 +96,7 @@ fn run_give_back() -> ExitCode {
 
 fn run_status() -> ExitCode {
     let cfg = ServiceConfig::load(&default_config_path());
-    apply_manual_card(&cfg);
+    apply_card_prefs(&cfg);
     match tap_net::station_tap_find(cfg.station_tap_id) {
         None => println!("station TAP: no nekodrop TAP-Windows adapter found"),
         Some(tap) => println!(

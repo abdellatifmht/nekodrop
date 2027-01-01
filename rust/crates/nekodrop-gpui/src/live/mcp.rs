@@ -134,7 +134,7 @@ impl Access {
     }
     pub(super) fn gap(&mut self, d: &Desktop) {
         self.dropped += 1;
-        self.test_events = None;
+        self.test_event_gap();
         self.samples.clear();
         self.restore(d);
     }

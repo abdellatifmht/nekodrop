@@ -59,6 +59,13 @@ impl Access {
         }
     }
 
+    pub(super) fn test_event_gap(&mut self) {
+        // A lost offer may precede the pending buffer reply. Invalidate the
+        // epoch first so existing cursors see a gap, then retire the token.
+        self.test_events = None;
+        self.finish_test_read(true, false);
+    }
+
     fn finish_test_read(&mut self, busy: bool, caught_up: bool) {
         let Some(PendingRead { call: (req, reply), .. }) = self.test_read.take() else { return };
         let result = self.read_test_events(&req["arguments"], busy, caught_up)
@@ -270,6 +277,44 @@ mod tests {
         let fresh = reply.try_recv().unwrap();
         assert_eq!(fresh["busy"], false);
         assert_eq!(fresh["caught_up"], true);
+    }
+
+    #[test]
+    fn lag_retires_pending_read_before_a_late_ack_can_signal_idle() {
+        let mut a = Access::default();
+        let (tx, mut rx) = broadcast::channel(1);
+        let (mut reply, ack) = pending(&mut a, &json!(""));
+        tx.send(json!({"protocol":"airdrop","event":"protocol.event",
+                       "data":{"event":"asked","id":"r7"}})).unwrap();
+        tx.send(ack).unwrap();
+        assert!(matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Lagged(1))));
+        a.test_event_gap();
+        let behind = reply.try_recv().unwrap();
+        assert_eq!(behind["busy"], true);
+        assert_eq!(behind["caught_up"], false);
+        assert!(a.test_read.is_none());
+
+        // Even with the queue drained, the old ack cannot complete a new read.
+        let (mut next, current) = pending(&mut a, &behind["cursor"]);
+        let stale = rx.try_recv().unwrap();
+        a.poll_test_read(Some(&stale), false, &rx);
+        assert!(next.try_recv().is_err());
+        a.poll_test_read(Some(&current), false, &rx);
+        assert_eq!(next.try_recv().unwrap()["caught_up"], true);
+    }
+
+    #[test]
+    fn lag_invalidates_existing_cursor_before_finishing_the_read() {
+        let mut a = Access::default();
+        let start = read(&mut a, &json!(""));
+        let (mut reply, _) = pending(&mut a, &start["cursor"]);
+        a.test_event_gap();
+        let result = reply.try_recv().unwrap();
+        assert_eq!(result["gap"], true);
+        assert_eq!(result["busy"], true);
+        assert_eq!(result["caught_up"], false);
+        assert!(result["cursor"].is_null());
+        assert!(a.test_events.is_none() && a.test_read.is_none());
     }
 
     #[test]
